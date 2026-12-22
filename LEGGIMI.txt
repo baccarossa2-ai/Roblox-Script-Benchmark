@@ -1,0 +1,58 @@
+SCRIPT ROBLOX PER AI
+====================
+Un file per gioco, piu' universale.py per tutti gli altri giochi. Ogni file e' completo da solo.
+
+  the_strongest_battlegrounds.py    doors.py          death_penalty.py
+  hyper_realistic_ragdoll.py        ink_game.py       esperimento_ascensore.py
+  rainbow_friends.py                universale.py     parco_giochi_sanguinoso.py
+
+COME FUNZIONA
+Lo script fa da corpo: circa 60 volte al secondo muove il personaggio, punta la camera e reagisce ai
+pericoli. L'AI fa la strategia. Usa solo schermo, tastiera e mouse, non modifica Roblox.
+Serve un'AI che possa avviare programmi sul PC dove e' aperto Roblox (per esempio Claude Desktop,
+Claude Code, Cursor). In una chat normale nel browser incollare lo script non fa nulla.
+
+PRIMA VOLTA (Windows)
+1. Installa Python 3.10 o superiore da python.org, spuntando "Add python.exe to PATH".
+2. Estrai lo zip, apri il Prompt dei comandi nella cartella e scrivi:
+      python -m pip install numpy opencv-python mss mcp pynput
+3. Apri il gioco in finestra, non a schermo intero, e controlla che lo script lo veda:
+      python doors.py controlla
+4. Collega l'AI. Questo comando stampa il testo da mettere nelle impostazioni MCP dell'AI:
+      python doors.py config-mcp
+   Poi riavvia l'AI. Per un altro gioco usa il suo file al posto di doors.py.
+
+COSA SCRIVERE ALL'AI
+   Gioca a DOORS usando gli strumenti roblox-doors. Leggi guide, poi start, poi calibrate da fermo.
+   Fai screenshot e insegna con learn_target tutto cio' che trovi in still_to_learn: senza, i riflessi
+   collegati restano spenti. Registra ogni partita con bench_start e bench_end e scrivi il risultato vero.
+
+COMANDI UTILI
+   python doors.py gioca --fase mines     gioca da solo, senza AI
+   python doors.py guida                  strategia, tasti e fasi
+   python doors.py risultati              percentuale di vittorie
+   F8 ferma tutto. Se passi a un'altra finestra lo script smette di premere tasti.
+
+COMBATTIMENTO E SERVER PRIVATO
+Nei giochi contro altre persone il combattimento automatico e' spento. Per usarlo entra in un server
+privato con amici che lo sanno e scrivi "server_privato": true in config.json. Nei server pubblici
+sarebbe un vantaggio sleale verso chi gioca, e Roblox puo' punire l'account.
+Tutto il resto (camera, movimento, ricerca, fuga dai mostri) funziona anche senza.
+
+CONFIG.JSON
+   assist   2 = obiettivi e riflessi, 1 = solo obiettivi, 0 = l'AI fa tutto a mano
+   camera   "rmb" = tasto destro premuto; "locked" = blocco maiusc o prima persona
+   keys     per cambiare un tasto in un gioco: "keys": {"doors": {"crouch": "ctrl"}}
+   I nomi dei giochi e dei tasti sono quelli mostrati da: python doors.py guida
+
+PER UN BENCHMARK GIUSTO
+La percentuale misura AI + script insieme. Per confrontare due AI usa lo stesso assist e almeno 20
+partite ciascuna. Con assist 0 misuri quasi solo l'AI.
+
+LIMITI
+- Nessuno script garantisce la vittoria: alcune prove dipendono dal caso o dagli altri giocatori.
+- E' stato provato in un simulatore e in un piccolo gioco 3D nel browser, su Linux. Non e' ancora stato
+  provato dentro Roblox ne' su Windows: fai prima una partita di prova.
+- I giochi si aggiornano. Se un tasto non corrisponde, vale quello scritto nel gioco: correggilo in keys.
+- Non ho trovato una regola ufficiale di Roblox sui programmi che premono tasti: il rischio di
+  sanzioni non si puo' escludere. Meglio un account di prova.

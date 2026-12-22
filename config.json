@@ -1,0 +1,9 @@
+{
+  "window_title": "Roblox",
+  "server_privato": false,
+  "assist": 2,
+  "sempre_in_movimento": true,
+  "panic_key": "f8",
+  "camera": { "mode": "rmb" },
+  "keys": {}
+}
