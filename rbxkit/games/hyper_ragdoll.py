@@ -5,7 +5,7 @@ from .base import Phase, Profile
 PROFILE = Profile(
     id="hyper_ragdoll",
     title="Hyper Realistic Ragdoll",
-    url="https://www.roblox.com/games/101277003916102/",
+    url="https://www.roblox.com/games/101277003916102/Hyper-Realistic-Ragdoll",
     default_phase="libero",
     camera_mode="locked",             # il tasto destro lancia i manichini: non usarlo per la camera
     keys={"grab": "m1", "throw": "m2", "spawn": "g", "scan": "v", "revive": "r", "interact": "e",
@@ -18,15 +18,13 @@ PROFILE = Profile(
     },
     learn={"dummy": "un manichino intero, in piedi e a terra", "machine": "la macchina da usare"},
     guide="""
-ATTENZIONE: secondo piu' fonti il gioco e' stato RIMOSSO da Roblox all'inizio di dicembre 2026.
-Se la pagina non si apre non e' colpa del kit. "Realistic Ragdoll Engine" e' un gioco simile.
-
 E' una sandbox: non esiste "vincere". Per un benchmark misurabile usa obiettivi numerici, ad esempio
 manichini lanciati in 3 minuti, oppure macchine attivate in 5 minuti.
 
 COMANDI: sinistro afferra, destro lancia (a mani vuote spinge), rotella avvicina/allontana,
 1-7 strumenti, E interagisce con macchine e veicoli, R rianima, Backspace lascia lo strumento.
 La camera del kit richiede la prima persona o lo Shift Lock.
+Ci sono anche eventi (Tornado, Tsunami, Meteor Rain, Black Hole), armi, veicoli e strumenti per curare i manichini.
 """,
     phases={
         "libero": Phase("Esplorazione", goal={"kind": "explore"}),
@@ -37,7 +35,7 @@ La camera del kit richiede la prima persona o lo Shift Lock.
                           goal={"kind": "goto", "target": "machine", "interact": "interact"},
                           learn={"machine": "la macchina o il pulsante da attivare"}),
     },
-    sources=["games.gg", "bloxgg.org", "allthings.how", "ofzenandcomputing.com (rimozione)"],
+    sources=["pagina Roblox del gioco (descrizione)", "games.gg", "bloxgg.org", "allthings.how"],
     unverified=["scansione: V in una guida, Z in un'altra", "G per creare manichini: cambiato con Update 3",
                 "tasti personalizzabili dalle impostazioni del gioco"],
 )

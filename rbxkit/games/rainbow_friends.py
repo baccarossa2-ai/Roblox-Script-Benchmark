@@ -25,7 +25,8 @@ def _pick(*names):
 
 
 def _night(title, item, what, count, rules, monsters, tips):
-    return Phase(title, tips=tips, rules=rules, goal={"kind": "collect", "target": item, "count": count},
+    return Phase(title, tips=tips, rules=rules, goal={"kind": "collect", "target": item, "count": count,
+                                                       "deliver": "drop"},
                  learn={item: what, **_pick(*monsters)})
 
 
@@ -47,7 +48,8 @@ REGOLE D'ORO
 - Viola sta nei condotti e nell'acqua: passa accucciato e lontano dalle grate.
 - La scatola si toglie col secondo tocco di B: controlla con uno screenshot di non essere rimasto dentro.
 
-DOPO OGNI RACCOLTA: goto sulla zona di consegna (impara 'drop' una volta), poi di nuovo collect.
+CONSEGNA: impara 'drop' appena vedi la zona. Da quel momento il corpo consegna da solo ogni 4 oggetti
+(cambia con l'opzione every di collect). Senza 'drop' devi portarli tu con goto.
 """,
     learn={"drop": "la zona o il cerchio dove si consegnano gli oggetti"},
     phases={

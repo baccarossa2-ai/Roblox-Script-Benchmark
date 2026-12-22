@@ -9,7 +9,8 @@ PROFILE = Profile(
     default_phase="parco",
     camera_mode="locked",
     self_box=(0.36, 0.40, 0.20, 0.50),
-    keys={"stomp": "f", "kick": "q", "grab": "g", "drag": "v", "reload": "r", "shift_lock": "ctrl"},
+    keys={"stomp": "f", "kick": "q", "grab": "g", "drag": "v", "reload": "r", "block": "r",
+          "shift_lock": "ctrl"},
     macros={
         "combo": "m1*3 kick:80 wait:200 m1*2 grab:200",
         "stun": "kick:80 wait:350 stomp:80",
@@ -18,7 +19,7 @@ PROFILE = Profile(
         "backkick": "s+kick:90",
         "air_stomp": "space:60 wait:180 stomp:80",
         "finish": "stomp:80 wait:350 stomp:80",
-        "guard": "s+kick:90", "evade": "s+space:200",
+        "guard": "block:420", "evade": "s+space:200",
         "throw": "grab:600 wait:150 grab:80",
     },
     learn={"enemy": "una persona in piedi, 3 esempi", "downed": "una persona a terra",
@@ -28,7 +29,7 @@ PRIMA DI INIZIARE premi Ctrl sinistro: attiva lo Shift Lock, necessario alla cam
 
 COMANDI (pagina ufficiale del gioco): F calpesta, salto + F calpestata aerea, Q calcio,
 indietro + Q calcio all'indietro, corsa + salto + Q dropkick, G afferra e lancia, V trascina,
-R ricarica, Shift corre.
+R para (a mani nude) o ricarica (con un'arma), Shift corre.
 
 COME SI VINCE
 - Apri con un dropkick, poi calcio per stordire e calpestata su chi e' a terra.
@@ -49,6 +50,5 @@ COME SI VINCE
     },
     sources=["pagina Roblox del gioco (comandi)", "official-bloody-playground-version2.fandom.com (Moves, Guns)",
              "the-official-lore-of-bloody-playground.fandom.com (Combat tips)"],
-    unverified=["esiste una versione 'Strix' con tasti diversi (R contrasta, Q/E calci): controlla quale hai aperto",
-                "il link di condivisione non e' stato aperto da qui"],
+    unverified=["esiste una versione 'Strix' con tasti diversi (Q/E calci): controlla quale hai aperto"],
 )

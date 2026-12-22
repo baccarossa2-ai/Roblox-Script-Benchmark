@@ -33,13 +33,16 @@ def save_calibration(result: dict, mode: str, path: Path):
     data = json.loads(path.read_text("utf-8")) if path.exists() else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     data[mode] = {k: result[k] for k in ("deg_per_count", "latency")}
+    data["mode"] = mode
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
-def load_calibration(mode: str, path: Path) -> dict:
+def load_calibration(path: Path) -> dict:
+    """Ultima misura riuscita, con la modalita' di camera che ha funzionato davvero."""
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text("utf-8")).get(mode, {})
-    except json.JSONDecodeError:
+        data = json.loads(path.read_text("utf-8"))
+        return {**data[data["mode"]], "measured_mode": data["mode"]}
+    except (json.JSONDecodeError, KeyError):
         return {}

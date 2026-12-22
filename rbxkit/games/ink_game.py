@@ -8,23 +8,28 @@ PROFILE = Profile(
     url="https://www.roblox.com/games/99567941238278/Ink-Game",
     default_phase="attesa",
     self_box=(0.40, 0.35, 0.20, 0.50),
-    keys={"dash": "q", "use_item": "m1", "shift_lock": "rshift", "balance_left": "a", "balance_right": "d"},
+    private_reflexes=True,            # la pagina del gioco promette il ban permanente a chi bara
+    keys={"dash": "q", "use_item": "m1", "shift_lock": "ctrl", "balance_left": "a", "balance_right": "d"},
     macros={"dash_in": "w+dash:80", "dash_back": "s+dash:80", "hit": "m1*3", "combo": "m1*4 wait:250",
             "evade": "s+dash:80", "jump": "space:80", "equip1": "slot1:60"},
     guide="""
+ATTENZIONE: la pagina ufficiale dice che chi bara viene bannato PER SEMPRE, e uno script che reagisce al
+posto tuo puo' contare come barare. Per questo qui i riflessi funzionano solo con "server_privato": true.
+Senza, il corpo cammina e cerca, ma semafori, corde e cercatori li gestisci tu.
+
 Fra un gioco e l'altro leggi l'annuncio a schermo e chiama SUBITO phase con il minigioco giusto:
 ogni fase attiva riflessi diversi. Shift corre, Q scatta (se sbloccato), 1-5 oggetti, sinistro li usa.
 L'ordine dei giochi puo' cambiare con gli aggiornamenti: fidati dell'annuncio, non della memoria.
 """,
     phases={
         "attesa": Phase("Attesa e dormitorio", goal={"kind": "explore", "run": False}),
-        "rlgl": Phase("Semaforo rosso, semaforo verde", goal={"kind": "walk", "keys": "w", "run": True},
+        "rlgl": Phase("Semaforo rosso, semaforo verde", needs="stop_rosso", goal={"kind": "walk", "keys": "w", "run": True},
                       rules=[{"name": "stop_rosso", "priority": 99, "cooldown": 0.02,
                               "when": {"state": ["light", "red"]}, "do": {"freeze": True, "for": 0.15}}],
                       learn={"light": "learn_state zona 'light' con etichette 'red' e 'green' (icona o scritta a schermo)"},
                       tips="""
 PRIMA della partenza punta la camera verso il traguardo con look. Impara la zona 'light' in entrambi gli
-stati: finche' manca, la regola dorme e NON ti ferma. In quel caso usa goal still e avanza a mano.
+stati: finche' manca, o senza server privato, il corpo resta FERMO e avanzi tu con macro brevi, es. "w:600".
 Le regole dicono di muoversi solo col verde: con il rosso il kit lascia ogni tasto e la camera in un fotogramma."""),
         "dalgona": Phase("Dalgona", goal={"kind": "still"}, tips="""
 Serve precisione, non velocita': segui il contorno con piccoli look (1-2 gradi) e press m1.
@@ -70,7 +75,7 @@ niente scatti verso il bordo. Per questo la fase parte da ferma."""),
         "ribelli": Phase("Finale dei ribelli", goal={"kind": "explore", "run": True}, tips="""
 Procedi con la squadra, usa i ripari e ricarica solo al coperto. Poche fonti: leggi gli obiettivi a schermo."""),
     },
-    sources=["deltiasgaming.com", "gamerant.com", "sportskeeda.com (salto della corda)", "propelrc.com",
+    sources=["pagina Roblox del gioco (Shift Lock: Ctrl o Alt sinistro, Q scatto)", "deltiasgaming.com", "gamerant.com", "sportskeeda.com (salto della corda)", "propelrc.com",
              "robloxdatabase.com (nascondino)"],
     unverified=["tasti dell'equilibrio nel salto della corda", "forma dell'indicatore nel tiro alla fune: le fonti non concordano",
                 "Sky Squid e ribelli: pochi dettagli trovati"],

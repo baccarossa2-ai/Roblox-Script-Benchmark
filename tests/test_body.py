@@ -1,11 +1,15 @@
 """Camera, movimento, obiettivi e riflessi nel simulatore."""
 
+import copy
 import math
 
 import pytest
 
 from helpers import BLUE, GOLD, GREEN, ORANGE, PURPLE, RED, events, make, run, teach
-from rbxkit.sim import Thing
+from rbxkit.commands import Commands
+from rbxkit.config import DEFAULTS
+from rbxkit.games import get
+from rbxkit.sim import SimBackend, Thing
 
 
 @pytest.mark.parametrize("bearing", [20, 90, 149, 180, -120])
@@ -128,7 +132,7 @@ def red_light_hud(frame, sim):
 
 
 def test_red_light_green_light_never_moves_on_red(tmp_path):
-    b, e = make(tmp_path, game="ink_game", latency=0.05, half=2000)
+    b, e = make(tmp_path, game="ink_game", private=True, latency=0.05, half=2000)
     b.hud = red_light_hud
     learned = set()
     while len(learned) < 2:
@@ -164,6 +168,17 @@ def test_doors_hides_when_lights_flicker(tmp_path):
     assert run(e, 6, lambda: any(k == "e" for _, k in b.presses))
     assert b.t - start < 5
     assert b.distance(closet) < 16
+    hidden = b.t
+    b.on_step.clear()                    # Rush e' passato: le luci tornano normali
+    b.brightness = 1.0
+    b.presses.clear()
+    run(e, 0.3)
+    x, z = b.x, b.z
+    run(e, 8)
+    assert (x, z) == (b.x, b.z)          # un passo farebbe uscire dall'armadio
+    assert not {k for _, k in b.presses} & set("wasd")
+    run(e, 3.5)
+    assert (x, z) != (b.x, b.z) and b.t - hidden < 12.5   # e se ne va prima che Hide lo cacci
 
 
 def test_doors_looks_away_from_eyes(tmp_path):
@@ -286,3 +301,42 @@ def test_mouse_buttons_bring_a_stray_cursor_back_to_the_game(tmp_path):
     b.at = [1.4, -0.2]
     e.hands.tap("m1")
     assert b.is_focused and b.clicks == [("m1", 0.5, 0.5)]
+
+
+def test_collect_delivers_every_few_items(tmp_path):
+    blocks = [Thing("block", x, z, GOLD, 3, 3, collectible=True) for x, z in ((0, 20), (8, 34), (-6, 46), (6, 60))]
+    drop = Thing("drop", 30, 10, BLUE, 6, 6)
+    b, e = make(tmp_path, [*blocks, drop], game="rainbow_friends")
+    teach(e, "block", blocks[0])
+    teach(e, "drop", drop)
+    e.set_goal({"kind": "collect", "target": "block", "count": 4, "deliver": "drop", "every": 2})
+    delivered = []                       # quanti ne aveva raccolti a ogni consegna
+
+    def all_delivered():
+        trips = sum(ev["target"] == "drop" for ev in events(e, "arrived"))
+        if trips > len(delivered):
+            delivered.append(b.collected)
+        return delivered and delivered[-1] == 4
+
+    assert run(e, 60, all_delivered) and len(delivered) >= 2
+
+
+@pytest.mark.parametrize("game, phase, really", [("strongest_battlegrounds", "", "rmb"),
+                                                 ("universal", "fermo", "locked")])
+def test_calibration_finds_the_camera_mode_that_works(tmp_path, game, phase, really):
+    """Shift Lock dimenticato spento, oppure gioco in prima persona: la camera deve girare lo stesso."""
+    sim = SimBackend(mode=really)
+    c = Commands(get(game), copy.deepcopy(DEFAULTS), tmp_path, lambda: sim)
+    c.start(phase, autorun=False)
+    result = c.calibrate()
+    assert result["deg_per_count"] == pytest.approx(0.4, rel=0.08)
+    if really == "rmb":
+        assert result["mode"] == "rmb" and "Shift Lock" in result["note"]
+        c.start(phase, autorun=False)
+        assert c.engine.camera.mode == "rmb"    # se lo ricorda alla partita dopo
+    c.engine.set_goal({"kind": "still"})
+    before = sim.yaw
+    c.look(40)
+    run(c.engine, 1)
+    assert (sim.yaw - before) % 360 == pytest.approx(40, abs=4)
+    c.close()

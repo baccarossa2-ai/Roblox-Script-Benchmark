@@ -57,8 +57,7 @@ class Commands:
                 self.openvocab = OpenVocab(self.cfg["openvocab"]["model"], self.cfg["openvocab"]["confidence"])
             store = TargetStore(self.folder / "bersagli")
             vision = Vision(store, self.cfg["work_width"], self.profile.self_box, self.openvocab)
-            mode = self.profile.camera_mode or self.cfg["camera"]["mode"]
-            saved = load_calibration(mode, self.folder / "calibrazione.json")
+            saved = load_calibration(self.folder / "calibrazione.json")
             cfg = {**self.cfg, "camera": {**self.cfg["camera"], **saved}}
             self.engine = Engine(self.backend, self.profile, vision, cfg)
             self.last_event, self._shot = 0, None
@@ -266,7 +265,20 @@ class Commands:
         self.backend.activate()
         self.backend.sleep(0.2)
         try:
-            result = e.camera.calibrate(self.backend.grab, e.hands)
+            planned = e.camera.mode
+            try:
+                result = e.camera.calibrate(self.backend.grab, e.hands)
+            except RuntimeError:           # Shift Lock spento, o gioco in prima persona: prova l'altro modo
+                e.camera.mode = "rmb" if planned == "locked" else "locked"
+                try:
+                    result = e.camera.calibrate(self.backend.grab, e.hands)
+                except RuntimeError:
+                    e.camera.mode = planned
+                    raise
+                if planned == "locked":
+                    result["note"] = ("la camera gira solo con il tasto destro: Shift Lock e' spento. Funziona, "
+                                      "ma nei combattimenti conviene attivarlo e ripetere calibrate")
+            result["mode"] = e.camera.mode
             save_calibration(result, e.camera.mode, self.folder / "calibrazione.json")
         finally:
             e.hands.release_all()

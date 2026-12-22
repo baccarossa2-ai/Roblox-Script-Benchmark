@@ -16,6 +16,7 @@ class Phase:
     goal: dict | None = None          # obiettivo automatico all'inizio della fase
     rules: list = field(default_factory=list)
     learn: dict = field(default_factory=dict)   # nome -> cosa inquadrare per impararlo
+    needs: str = ""                   # riflesso senza il quale l'obiettivo automatico sarebbe un suicidio
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Profile:
     learn: dict = field(default_factory=dict)
     camera_mode: str | None = None    # 'rmb' (tasto destro) o 'locked' (blocco maiusc / prima persona)
     run_style: str | None = "hold"    # 'hold' tiene il tasto run, 'double_w' doppio tocco di W
+    private_reflexes: bool = False    # riflessi solo in partita privata (gioco che lo vieta apertamente)
     self_box: tuple | None = None     # zona del proprio personaggio in terza persona
     url: str = ""
     sources: list = field(default_factory=list)

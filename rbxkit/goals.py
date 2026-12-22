@@ -4,6 +4,7 @@ Ogni obiettivo riceve il motore a ogni ciclo (~60 volte al secondo) e compila un
 Ritorna True quando ha finito.
 """
 
+import math
 from dataclasses import dataclass, field
 
 
@@ -195,15 +196,18 @@ class Goto(Track):
     """Raggiunge il bersaglio e, se richiesto, preme un tasto (es. interact)."""
     kind = "goto"
 
-    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, **kw):
+    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, stay=0, **kw):
         kw.setdefault("timeout", 40)
         super().__init__(target=target, **kw)
         self.stop_size, self.interact = float(stop_size), str(interact)
         self.run, self.hold_ms = bool(run), float(hold_ms)
+        self.stay, self.stay_until = float(stay), None   # secondi da restare immobili dopo l'arrivo
         self.last_size, self.side = 0.0, 1
         self.dodges, self.dodge_until = 0, 0.0
 
     def step(self, e, cmd):
+        if self.stay_until:             # nascosto: un solo passo farebbe uscire dal nascondiglio
+            return e.now > self.stay_until
         det = self.aim(e)
         if det:
             self.last_size = det.size
@@ -213,7 +217,7 @@ class Goto(Track):
             if self.last_size > self.stop_size * 0.6:  # sparito perche' ci siamo sopra
                 return self.arrive(e)
             e.emit("lost", target=self.target)
-            search_again(e, type(self)(**self.params()), self)
+            self.search(e)
             return True
         if e.stuck:                     # aggira: passi laterali sempre piu' lunghi, due per lato
             e.reset_stuck()
@@ -231,47 +235,86 @@ class Goto(Track):
             cmd.run = self.run and self.last_size < self.stop_size * 0.7
         return False
 
+    def search(self, e):
+        search_again(e, type(self)(**self.params()), self)
+
     def params(self):
         return {"target": self.target, "stop_size": self.stop_size, "interact": self.interact,
-                "run": self.run, "hold_ms": self.hold_ms, "timeout": self.timeout}
+                "run": self.run, "hold_ms": self.hold_ms, "stay": self.stay, "timeout": self.timeout}
 
     def arrive(self, e):
         if self.interact:
             e.hands.tap(e.key(self.interact), self.hold_ms)
         e.emit("arrived", target=self.target)
         self.result = "arrived"
+        if self.stay:
+            self.stay_until, self.deadline = e.now + self.stay, None
+            return False
         return True
 
 
 class Collect(Goto):
-    """Raccoglie `count` oggetti uguali uno dopo l'altro."""
+    """Raccoglie `count` oggetti uguali; ogni `every` li porta a `deliver`, se e' stato insegnato."""
     kind = "collect"
 
-    def __init__(self, target="", count=1, done=0, **kw):
+    def __init__(self, target="", count=1, done=0, deliver="", every=4, **kw):
         kw.setdefault("timeout", 0)
+        if kw.pop("stay", 0):
+            raise ValueError("'stay' vale solo per goto")
         super().__init__(target=target, **kw)
+        self.deliver, self.every = str(deliver), max(1, int(every))
+        self.carried, self.failed_searches = 0, 0
         self.count, self.done, self.pause_until = int(count), int(done), 0.0
 
     def params(self):
-        return {**super().params(), "count": self.count, "done": self.done}
+        return {**super().params(), "count": self.count, "done": self.done,
+                "deliver": self.deliver, "every": self.every}
 
     def step(self, e, cmd):
         if e.now < self.pause_until:
             cmd.hold.add("w")       # attraversa l'oggetto: molti si prendono toccandoli
             self.seen = e.now
             return False
+        det = e.vision.find(self.target)
+        if det:
+            self.failed_searches = 0
+        if det and self.last_size > self.stop_size * 0.5 and det.size < self.last_size * 0.5:
+            return self.arrive(e)   # quello vicino e' sparito e ora si vede il prossimo: preso al volo
         return super().step(e, cmd)
 
     def arrive(self, e):
         super().arrive(e)
         self.result = None
         self.done += 1
+        self.carried += 1
         self.last_size, self.pause_until = 0.0, e.now + max(0.35, self.hold_ms / 1000 + 0.2)
-        if self.done >= self.count:
+        finished = self.done >= self.count
+        if finished:
             self.result = "collected"
             e.emit("collected", target=self.target, count=self.done)
+        if self.can_deliver(e) and (finished or self.carried >= self.every):
+            self.go_deliver(e, resume=not finished)
             return True
-        return False
+        return finished
+
+    def can_deliver(self, e):
+        return bool(self.deliver and self.carried and e.vision.knows(self.deliver))
+
+    def go_deliver(self, e, resume):
+        trip = Goto(self.deliver, stop_size=0.2)
+        if resume:
+            e.replace_goal(type(self)(**self.params()))
+            e.push_goal(trip)
+        else:
+            e.replace_goal(trip)
+
+    def search(self, e):
+        """Non se ne vedono altri: cerca un po', poi mette al sicuro quelli che ha gia' in mano."""
+        if self.can_deliver(e) and self.failed_searches:
+            return self.go_deliver(e, resume=True)
+        resumed = type(self)(**self.params())
+        resumed.carried, resumed.failed_searches = self.carried, self.failed_searches + 1
+        search_again(e, resumed, self, patience=8 if self.can_deliver(e) else 0)
 
     def describe(self):
         return {**super().describe(), "done": self.done, "count": self.count}
@@ -351,10 +394,12 @@ class Fight(Track):
         self.last_hp = hp
 
 
-def search_again(e, resumed, old):
+def search_again(e, resumed, old, patience=0):
     """Cerca di nuovo il bersaglio perso e poi riprende lo stesso obiettivo, con la stessa scadenza."""
     search = Find(old.target, then="none", timeout=0)
     resumed.deadline = search.deadline = old.deadline
+    if patience:
+        search.deadline = min(e.now + patience, old.deadline or math.inf)
     e.replace_goal(resumed)
     e.push_goal(search)
 

@@ -5,7 +5,7 @@ import traceback
 from collections import deque
 
 from .camera import Camera
-from .goals import Command, Explore, make_goal
+from .goals import Command, Explore, Still, make_goal
 from .hands import Hands, parse_macro
 from .rules import Rule
 
@@ -19,8 +19,7 @@ class Engine:
         self.b, self.profile, self.vision, self.cfg = backend, profile, vision, cfg
         self.hands = Hands(backend)
         camera_cfg = dict(cfg["camera"])
-        if profile.camera_mode:
-            camera_cfg["mode"] = profile.camera_mode
+        camera_cfg["mode"] = camera_cfg.get("measured_mode") or profile.camera_mode or camera_cfg["mode"]
         self.camera = Camera(backend, camera_cfg)
         self.camera.button_ready = lambda: self.hands.held_for("m2") > 0.045
         self.assist = int(cfg.get("assist", 2))
@@ -64,14 +63,23 @@ class Engine:
             self.emit("phase", name=name)
             if phase.goal and self.assist >= 1:
                 goal = make_goal(phase.goal)
-                target = getattr(goal, "target", "")
-                if not self.allowed(goal):
-                    pass
-                elif not target or self.vision.knows(target):
+                if self.allowed(goal) and self._ready(goal):
                     self.goals = [goal]
-                else:
+                elif self.allowed(goal):
                     self._waiting = goal
-                    self.emit("waiting_target", target=target, goal=goal.kind)
+                    if phase.needs:
+                        self.goals = [Still()]
+                        self.emit("waiting_reflex", rule=phase.needs, goal=goal.kind)
+                    else:
+                        self.emit("waiting_target", target=goal.target, goal=goal.kind)
+
+    def _ready(self, goal) -> bool:
+        """L'obiettivo della fase puo' partire: bersaglio insegnato e riflesso salvavita attivo."""
+        target, needs = getattr(goal, "target", ""), self.profile.phases[self.phase].needs
+        if target and not self.vision.knows(target):
+            return False
+        return not needs or (self.assist >= 2 and any(
+            r.name == needs and self.allowed(r) and not r.missing(self) for r in self.rules))
 
     def set_goal(self, spec: dict):
         goal = make_goal(spec)
@@ -88,7 +96,10 @@ class Engine:
 
     def allowed(self, item) -> bool:
         """Gli automatismi contro altre persone valgono solo in partite private concordate."""
-        return self.private or not getattr(item, "versus", False)
+        if self.private:
+            return True
+        return not (getattr(item, "versus", False)
+                    or (self.profile.private_reflexes and isinstance(item, Rule)))
 
     def push_goal(self, goal):
         self.goals.append(goal)
@@ -258,8 +269,8 @@ class Engine:
                 self.camera.track(det, gain=0.9)
 
     def _run_goal(self, cmd):
-        if self._waiting and self.vision.knows(self._waiting.target):
-            self.emit("goal_start", kind=self._waiting.kind, target=self._waiting.target)
+        if self._waiting and self._ready(self._waiting):
+            self.emit("goal_start", kind=self._waiting.kind)
             self.goals, self._waiting = [self._waiting, *self.goals[1:]], None
         if not self.goals:
             if self.assist >= 1 and self.cfg.get("sempre_in_movimento", True):
@@ -343,6 +354,6 @@ class Engine:
         }
 
 
-VERSUS_HELP = ("combattimento automatico disattivato: funziona solo in partite private con persone che lo sanno. "
+VERSUS_HELP = ("automatismo disattivato: funziona solo in partite private con persone che lo sanno. "
                "Il proprietario del computer puo' mettere \"server_privato\": true in config.json")
 

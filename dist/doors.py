@@ -117,15 +117,18 @@ def save_calibration(result: dict, mode: str, path: Path):
     data = json.loads(path.read_text("utf-8")) if path.exists() else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     data[mode] = {k: result[k] for k in ("deg_per_count", "latency")}
+    data["mode"] = mode
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
-def load_calibration(mode: str, path: Path) -> dict:
+def load_calibration(path: Path) -> dict:
+    """Ultima misura riuscita, con la modalita' di camera che ha funzionato davvero."""
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text("utf-8")).get(mode, {})
-    except json.JSONDecodeError:
+        data = json.loads(path.read_text("utf-8"))
+        return {**data[data["mode"]], "measured_mode": data["mode"]}
+    except (json.JSONDecodeError, KeyError):
         return {}
 
 
@@ -1474,15 +1477,18 @@ class Goto(Track):
     """Raggiunge il bersaglio e, se richiesto, preme un tasto (es. interact)."""
     kind = "goto"
 
-    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, **kw):
+    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, stay=0, **kw):
         kw.setdefault("timeout", 40)
         super().__init__(target=target, **kw)
         self.stop_size, self.interact = float(stop_size), str(interact)
         self.run, self.hold_ms = bool(run), float(hold_ms)
+        self.stay, self.stay_until = float(stay), None   # secondi da restare immobili dopo l'arrivo
         self.last_size, self.side = 0.0, 1
         self.dodges, self.dodge_until = 0, 0.0
 
     def step(self, e, cmd):
+        if self.stay_until:             # nascosto: un solo passo farebbe uscire dal nascondiglio
+            return e.now > self.stay_until
         det = self.aim(e)
         if det:
             self.last_size = det.size
@@ -1492,7 +1498,7 @@ class Goto(Track):
             if self.last_size > self.stop_size * 0.6:  # sparito perche' ci siamo sopra
                 return self.arrive(e)
             e.emit("lost", target=self.target)
-            search_again(e, type(self)(**self.params()), self)
+            self.search(e)
             return True
         if e.stuck:                     # aggira: passi laterali sempre piu' lunghi, due per lato
             e.reset_stuck()
@@ -1510,47 +1516,86 @@ class Goto(Track):
             cmd.run = self.run and self.last_size < self.stop_size * 0.7
         return False
 
+    def search(self, e):
+        search_again(e, type(self)(**self.params()), self)
+
     def params(self):
         return {"target": self.target, "stop_size": self.stop_size, "interact": self.interact,
-                "run": self.run, "hold_ms": self.hold_ms, "timeout": self.timeout}
+                "run": self.run, "hold_ms": self.hold_ms, "stay": self.stay, "timeout": self.timeout}
 
     def arrive(self, e):
         if self.interact:
             e.hands.tap(e.key(self.interact), self.hold_ms)
         e.emit("arrived", target=self.target)
         self.result = "arrived"
+        if self.stay:
+            self.stay_until, self.deadline = e.now + self.stay, None
+            return False
         return True
 
 
 class Collect(Goto):
-    """Raccoglie `count` oggetti uguali uno dopo l'altro."""
+    """Raccoglie `count` oggetti uguali; ogni `every` li porta a `deliver`, se e' stato insegnato."""
     kind = "collect"
 
-    def __init__(self, target="", count=1, done=0, **kw):
+    def __init__(self, target="", count=1, done=0, deliver="", every=4, **kw):
         kw.setdefault("timeout", 0)
+        if kw.pop("stay", 0):
+            raise ValueError("'stay' vale solo per goto")
         super().__init__(target=target, **kw)
+        self.deliver, self.every = str(deliver), max(1, int(every))
+        self.carried, self.failed_searches = 0, 0
         self.count, self.done, self.pause_until = int(count), int(done), 0.0
 
     def params(self):
-        return {**super().params(), "count": self.count, "done": self.done}
+        return {**super().params(), "count": self.count, "done": self.done,
+                "deliver": self.deliver, "every": self.every}
 
     def step(self, e, cmd):
         if e.now < self.pause_until:
             cmd.hold.add("w")       # attraversa l'oggetto: molti si prendono toccandoli
             self.seen = e.now
             return False
+        det = e.vision.find(self.target)
+        if det:
+            self.failed_searches = 0
+        if det and self.last_size > self.stop_size * 0.5 and det.size < self.last_size * 0.5:
+            return self.arrive(e)   # quello vicino e' sparito e ora si vede il prossimo: preso al volo
         return super().step(e, cmd)
 
     def arrive(self, e):
         super().arrive(e)
         self.result = None
         self.done += 1
+        self.carried += 1
         self.last_size, self.pause_until = 0.0, e.now + max(0.35, self.hold_ms / 1000 + 0.2)
-        if self.done >= self.count:
+        finished = self.done >= self.count
+        if finished:
             self.result = "collected"
             e.emit("collected", target=self.target, count=self.done)
+        if self.can_deliver(e) and (finished or self.carried >= self.every):
+            self.go_deliver(e, resume=not finished)
             return True
-        return False
+        return finished
+
+    def can_deliver(self, e):
+        return bool(self.deliver and self.carried and e.vision.knows(self.deliver))
+
+    def go_deliver(self, e, resume):
+        trip = Goto(self.deliver, stop_size=0.2)
+        if resume:
+            e.replace_goal(type(self)(**self.params()))
+            e.push_goal(trip)
+        else:
+            e.replace_goal(trip)
+
+    def search(self, e):
+        """Non se ne vedono altri: cerca un po', poi mette al sicuro quelli che ha gia' in mano."""
+        if self.can_deliver(e) and self.failed_searches:
+            return self.go_deliver(e, resume=True)
+        resumed = type(self)(**self.params())
+        resumed.carried, resumed.failed_searches = self.carried, self.failed_searches + 1
+        search_again(e, resumed, self, patience=8 if self.can_deliver(e) else 0)
 
     def describe(self):
         return {**super().describe(), "done": self.done, "count": self.count}
@@ -1630,10 +1675,12 @@ class Fight(Track):
         self.last_hp = hp
 
 
-def search_again(e, resumed, old):
+def search_again(e, resumed, old, patience=0):
     """Cerca di nuovo il bersaglio perso e poi riprende lo stesso obiettivo, con la stessa scadenza."""
     search = Find(old.target, then="none", timeout=0)
     resumed.deadline = search.deadline = old.deadline
+    if patience:
+        search.deadline = min(e.now + patience, old.deadline or math.inf)
     e.replace_goal(resumed)
     e.push_goal(search)
 
@@ -1742,8 +1789,7 @@ class Engine:
         self.b, self.profile, self.vision, self.cfg = backend, profile, vision, cfg
         self.hands = Hands(backend)
         camera_cfg = dict(cfg["camera"])
-        if profile.camera_mode:
-            camera_cfg["mode"] = profile.camera_mode
+        camera_cfg["mode"] = camera_cfg.get("measured_mode") or profile.camera_mode or camera_cfg["mode"]
         self.camera = Camera(backend, camera_cfg)
         self.camera.button_ready = lambda: self.hands.held_for("m2") > 0.045
         self.assist = int(cfg.get("assist", 2))
@@ -1787,14 +1833,23 @@ class Engine:
             self.emit("phase", name=name)
             if phase.goal and self.assist >= 1:
                 goal = make_goal(phase.goal)
-                target = getattr(goal, "target", "")
-                if not self.allowed(goal):
-                    pass
-                elif not target or self.vision.knows(target):
+                if self.allowed(goal) and self._ready(goal):
                     self.goals = [goal]
-                else:
+                elif self.allowed(goal):
                     self._waiting = goal
-                    self.emit("waiting_target", target=target, goal=goal.kind)
+                    if phase.needs:
+                        self.goals = [Still()]
+                        self.emit("waiting_reflex", rule=phase.needs, goal=goal.kind)
+                    else:
+                        self.emit("waiting_target", target=goal.target, goal=goal.kind)
+
+    def _ready(self, goal) -> bool:
+        """L'obiettivo della fase puo' partire: bersaglio insegnato e riflesso salvavita attivo."""
+        target, needs = getattr(goal, "target", ""), self.profile.phases[self.phase].needs
+        if target and not self.vision.knows(target):
+            return False
+        return not needs or (self.assist >= 2 and any(
+            r.name == needs and self.allowed(r) and not r.missing(self) for r in self.rules))
 
     def set_goal(self, spec: dict):
         goal = make_goal(spec)
@@ -1811,7 +1866,10 @@ class Engine:
 
     def allowed(self, item) -> bool:
         """Gli automatismi contro altre persone valgono solo in partite private concordate."""
-        return self.private or not getattr(item, "versus", False)
+        if self.private:
+            return True
+        return not (getattr(item, "versus", False)
+                    or (self.profile.private_reflexes and isinstance(item, Rule)))
 
     def push_goal(self, goal):
         self.goals.append(goal)
@@ -1981,8 +2039,8 @@ class Engine:
                 self.camera.track(det, gain=0.9)
 
     def _run_goal(self, cmd):
-        if self._waiting and self.vision.knows(self._waiting.target):
-            self.emit("goal_start", kind=self._waiting.kind, target=self._waiting.target)
+        if self._waiting and self._ready(self._waiting):
+            self.emit("goal_start", kind=self._waiting.kind)
             self.goals, self._waiting = [self._waiting, *self.goals[1:]], None
         if not self.goals:
             if self.assist >= 1 and self.cfg.get("sempre_in_movimento", True):
@@ -2066,7 +2124,7 @@ class Engine:
         }
 
 
-VERSUS_HELP = ("combattimento automatico disattivato: funziona solo in partite private con persone che lo sanno. "
+VERSUS_HELP = ("automatismo disattivato: funziona solo in partite private con persone che lo sanno. "
                "Il proprietario del computer puo' mettere \"server_privato\": true in config.json")
 
 
@@ -2184,8 +2242,7 @@ class Commands:
                 self.openvocab = OpenVocab(self.cfg["openvocab"]["model"], self.cfg["openvocab"]["confidence"])
             store = TargetStore(self.folder / "bersagli")
             vision = Vision(store, self.cfg["work_width"], self.profile.self_box, self.openvocab)
-            mode = self.profile.camera_mode or self.cfg["camera"]["mode"]
-            saved = load_calibration(mode, self.folder / "calibrazione.json")
+            saved = load_calibration(self.folder / "calibrazione.json")
             cfg = {**self.cfg, "camera": {**self.cfg["camera"], **saved}}
             self.engine = Engine(self.backend, self.profile, vision, cfg)
             self.last_event, self._shot = 0, None
@@ -2393,7 +2450,20 @@ class Commands:
         self.backend.activate()
         self.backend.sleep(0.2)
         try:
-            result = e.camera.calibrate(self.backend.grab, e.hands)
+            planned = e.camera.mode
+            try:
+                result = e.camera.calibrate(self.backend.grab, e.hands)
+            except RuntimeError:           # Shift Lock spento, o gioco in prima persona: prova l'altro modo
+                e.camera.mode = "rmb" if planned == "locked" else "locked"
+                try:
+                    result = e.camera.calibrate(self.backend.grab, e.hands)
+                except RuntimeError:
+                    e.camera.mode = planned
+                    raise
+                if planned == "locked":
+                    result["note"] = ("la camera gira solo con il tasto destro: Shift Lock e' spento. Funziona, "
+                                      "ma nei combattimenti conviene attivarlo e ripetere calibrate")
+            result["mode"] = e.camera.mode
             save_calibration(result, e.camera.mode, self.folder / "calibrazione.json")
         finally:
             e.hands.release_all()
@@ -2630,6 +2700,7 @@ class Phase:
     goal: dict | None = None          # obiettivo automatico all'inizio della fase
     rules: list = field(default_factory=list)
     learn: dict = field(default_factory=dict)   # nome -> cosa inquadrare per impararlo
+    needs: str = ""                   # riflesso senza il quale l'obiettivo automatico sarebbe un suicidio
 
 
 @dataclass
@@ -2645,6 +2716,7 @@ class Profile:
     learn: dict = field(default_factory=dict)
     camera_mode: str | None = None    # 'rmb' (tasto destro) o 'locked' (blocco maiusc / prima persona)
     run_style: str | None = "hold"    # 'hold' tiene il tasto run, 'double_w' doppio tocco di W
+    private_reflexes: bool = False    # riflessi solo in partita privata (gioco che lo vieta apertamente)
     self_box: tuple | None = None     # zona del proprio personaggio in terza persona
     url: str = ""
     sources: list = field(default_factory=list)
@@ -2670,7 +2742,7 @@ class Profile:
 # ==============================================================================
 
 HIDE = {"kind": "goto", "target": "hiding_spot", "stop_size": 0.45, "interact": "interact",
-        "timeout": 6}
+        "timeout": 6, "stay": 9}      # Hide caccia fuori dopo circa 12 s
 
 # Riflessi validi in ogni piano
 RUSH = {"name": "nasconditi_luci", "priority": 90, "cooldown": 9.0, "when": {"flicker": True},
@@ -2689,7 +2761,12 @@ BRAMBLE = {"name": "fermo_bramble", "priority": 98, "cooldown": 0.05, "when": {"
 FIGURE = {"name": "accucciati_figure", "priority": 85, "cooldown": 0.2, "when": {"visible": "figure"},
           "do": {"hold": ["crouch"], "for": 1.5}}
 SURGE = {"name": "riparo_surge", "priority": 90, "cooldown": 8.0, "when": {"approaching": "surge"},
-         "do": {"goal": {**HIDE, "target": "shelter"}}}
+         "do": {"goal": {**HIDE, "target": "shelter", "stay": 11}}}
+GROUNDSKEEPER = {"name": "via_dal_giardiniere", "priority": 87, "cooldown": 4.0,
+                 "when": {"approaching": "groundskeeper"},
+                 "do": {"goal": {"kind": "flee", "target": "groundskeeper", "seconds": 4}}}
+HEARTBEAT = [{"name": f"battito_{side}", "priority": 92, "cooldown": 0.35, "when": {"visible": f"battito_{side}"},
+              "do": {"tap": [key]}} for side, key in (("sx", "q"), ("dx", "e"))]
 
 NEXT_DOOR = {"kind": "collect", "target": "door", "count": 200, "stop_size": 0.75, "run": False}
 COMMON_LEARN = {
@@ -2704,22 +2781,27 @@ PROFILE = Profile(
     title="DOORS (tutti i piani)",
     url="https://www.roblox.com/games/6516141723/DOORS",
     default_phase="hotel",
-    run_style=None,                   # in DOORS non si corre: Shift accuccia
-    keys={"crouch": "c", "interact": "e", "use_item": "m1", "slot6": "6"},
-    macros={"open": "interact:80", "hide": "interact:80", "light": "slot1:60 wait:250 use_item:60",
-            "ambush_cycle": "interact:80 wait:900 interact:80", "crouch_toggle": "crouch:60"},
+    camera_mode="locked",             # prima persona; il tasto destro ispeziona gli oggetti
+    run_style=None,                   # Shift ha due usi possibili (corsa o accucciarsi): meglio non toccarlo
+    keys={"crouch": "c", "interact": "e", "use_item": "m1", "inspect": "m2", "drop": "x", "slot6": "6"},
+    macros={"open": "interact:80", "unlock": "interact:1200", "hide": "interact:80", "light": "slot1:60 wait:250 use_item:60",
+            "ambush_cycle": "w:200 wait:900 interact:80", "crouch_toggle": "crouch:60"},
     guide="""
 REGOLA NUMERO UNO: guarda il numero della prossima porta. Se una porta mostra un numero diverso da
 quello successivo e' DUPE: non aprirla.
 
 SEGNALE -> RISPOSTA
-- Luci che tremano + rumore forte: RUSH. Entra subito in un armadio (E) ed esci quando torna il silenzio.
-- Come Rush ma torna indietro piu' volte: AMBUSH. Esci e rientra a ogni passaggio (macro ambush_cycle).
+- Luci che tremano + rumore forte: RUSH. Il riflesso entra nell'armadio (E) e resta fermo 9 secondi.
+  Mentre sei nascosto non dare comandi di movimento: camminare fa uscire. Dopo circa 12 s HIDE ti caccia.
+- Urlo acuto, spesso SENZA luci che tremano: AMBUSH. Passa 2 o 3 volte: esci e rientra (macro ambush_cycle).
+  Qui il riflesso delle luci puo' non bastare: se lo riconosci usa subito goal goto hiding_spot con stay 9.
 - "Psst" in una stanza buia: SCREECH. Giralo e guardalo subito. Tieni una luce accesa.
 - Bagliore con tanti occhi: EYES. Non guardarlo: camera a terra e vai avanti (il riflesso lo fa da solo).
 - Corridoio blu e avviso di girarsi: HALT. Inverti direzione ogni volta che compare.
 - Occhi sui muri: SEEK in arrivo. Nell'inseguimento segui le luci guida e non fermarti mai.
 - FIGURE e' cieco e sente i rumori: accucciato sempre, lontano da lui.
+- Porta chiusa: con la chiave tieni premuto E (macro unlock).
+- Gioco del battito: Q per la meta' sinistra, E per la destra, quando toccano il cuore.
 - Tappeti d'erba/trappole a terra: SNARE. Serve luce per vederle.
 - Troppo tempo nella stessa stanza: DREAD o HIDE. Apri la porta successiva, non restare negli armadi.
 - Crocifisso: conservalo per Rush, Ambush, Halt o Seek, non sprecarlo su Eyes.
@@ -2732,8 +2814,10 @@ RITMO: apri cassetti nelle prime stanze (torcia, grimaldelli, vitamine, monete),
                        rules=[SCREECH, EYES, HALT, RUSH], tips="""
 Se una stanza e' chiusa a chiave cerca 'key' con collect e torna alla porta.
 Alla porta 50 passa alla fase biblioteca, alla 100 alla fase quadro_elettrico."""),
-        "biblioteca": Phase("Porta 50, biblioteca con Figure", goal={"kind": "still"}, rules=[FIGURE],
+        "biblioteca": Phase("Porta 50, biblioteca con Figure", goal={"kind": "still"}, rules=[*HEARTBEAT, FIGURE],
                             learn={"figure": "Figure, alto e rosso-marrone", "book": "i libri che brillano",
+                                   "battito_sx": "kind=hud: la meta' BLU mentre tocca il cuore, riquadro stretto",
+                                   "battito_dx": "kind=hud: la meta' ROSSA mentre tocca il cuore, riquadro stretto",
                                    "paper": "il foglio con i simboli"}, tips="""
 1) Resta accucciato (tasto crouch) per tutta la stanza: Figure sente passi, libri e lucchetto.
 2) Prendi il foglio sulla scrivania: mostra i simboli nell'ordine del codice.
@@ -2767,13 +2851,16 @@ aspetta che passi e poi spostati verso l'ancora successiva."""),
         "diga": Phase("Miniere, diga con Seek (porta 200)", goal={"kind": "explore", "run": True},
                       learn={"valve": "la valvola evidenziata"}, tips="""
 Gira le valvole evidenziate (goto valve con interact) e continua a spostarti: fermarsi vuol dire essere presi."""),
-        "outdoors": Phase("Piano 3, Outdoors", goal=NEXT_DOOR, rules=[SCREECH, BRAMBLE, SURGE, RUSH],
+        "outdoors": Phase("The Outdoors", goal={"kind": "explore", "run": False},
+                          rules=[SCREECH, BRAMBLE, SURGE, GROUNDSKEEPER, RUSH],
                           learn={"bramble_light": "la luce di Bramble accesa", "surge": "Surge",
                                  "shelter": "una casetta o un armadio", "groundskeeper": "il giardiniere"},
                           tips="""
-- GROUNDSKEEPER: non camminare sull'erba proibita. Se ti insegue, uscire dall'erba lo ferma.
+Si entra dalla serra dell'Hotel (porte 90-99): servono cesoie o multiuso e una chiave scheletro.
+Qui l'avanzamento si misura in METRI, non in porte: segui il sentiero.
+- GROUNDSKEEPER: attacca chi cammina sull'erba. Se ti insegue, uscire dall'erba lo ferma.
 - MANDRAKE: raccoglilo e ripiantalo nella sua buca per calmarlo.
-- SURGE: riparati al chiuso prima che arrivi.
+- SURGE: uno o due fulmini verdi lo annunciano. Stai al coperto circa 10 secondi.
 - BRAMBLE: fermo immobile finche' la sua luce e' accesa (riflesso automatico).
 - MONUMENT ed EYESTALK: poche fonti; osserva prima di avvicinarti."""),
         "rooms": Phase("The Rooms (A-1 -> A-1000)", goal=NEXT_DOOR,
@@ -2782,19 +2869,21 @@ Gira le valvole evidenziate (goto valve con interact) e continua a spostarti: fe
 - A-60: come Rush, veloce e da lontano. Armadietto appena senti il rumore.
 - A-90: quando il volto appare, FERMO, senza muovere nemmeno la camera (riflesso automatico, priorita' massima).
 - A-120: come Ambush ma basta restare nascosti.
-Mille stanze richiedono molto tempo: scegli un obiettivo intermedio, per esempio A-200."""),
+Da A-200 compaiono stanze con un'uscita. Mille stanze richiedono ore: A-200 e' un buon obiettivo."""),
         "backdoor": Phase("The Backdoor", goal=NEXT_DOOR,
                           rules=[LOOKMAN, {**RUSH, "name": "nasconditi_blitz"}],
                           learn={"lookman": "Lookman, il volto con gli occhi", "lever": "la leva del tempo"}, tips="""
-- Il tempo scorre: tira ogni leva che trovi (goto lever con interact). A zero arriva HASTE.
-- BLITZ: come Rush ma puo' tornare. Aspetta il silenzio completo prima di uscire.
+- Parti con UN minuto: ogni leva aggiunge 15, 30 o 60 secondi (goto lever con interact). A zero arriva HASTE.
+- Le porte vanno da -50 a -01.
+- BLITZ: come Rush ma puo' tornare e aspettarti fuori dall'armadio. Guarda prima di uscire.
 - LOOKMAN: camera a terra (riflesso automatico).
 - VACUUM: non aprire porte senza numero."""),
     },
-    sources=["doorsgame.wiki (comandi, Figure)", "destructoid.com e robloxden.com (entita')",
+    sources=["doors-game.fandom.com (comandi, nascondigli, entita', Outdoors, Rooms, Backdoor)",
+             "doorsgame.wiki (Figure)", "destructoid.com e robloxden.com (entita')",
              "progameguides.com (Miniere)", "rblxguide.com e oofwiki.com (Outdoors)", "doorsatlas.com (Backdoor)"],
-    unverified=["numero di porte dell'Outdoors", "dettagli porte 150-200 delle Miniere",
-                "gioco del battito: rimosso e poi reintrodotto secondo le fonti"],
+    unverified=["dettagli porte 150-200 delle Miniere", "Shift: la wiki lo indica sia per correre sia per accucciarsi",
+                "riflesso del battito: provalo prima, dipende da quanto e' stretto il riquadro insegnato"],
 )
 
 

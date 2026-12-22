@@ -42,6 +42,6 @@ A OGNI PIANO
                          learn={"elevator": "la porta dell'ascensore"}),
     },
     sources=["pagina Roblox del gioco (descrizione)"],
-    unverified=["tutti i tasti: sono quelli standard di Roblox", "elenco dei piani: nessuna fonte trovata",
-                "il link di condivisione non e' stato aperto da qui"],
+    unverified=["tutti i tasti: sono quelli standard di Roblox",
+                "elenco dei piani: nessuna fonte trovata; il gioco e' in pre-alpha e ne aggiunge di nuovi"],
 )

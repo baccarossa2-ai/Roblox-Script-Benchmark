@@ -300,6 +300,17 @@ def test_learning_warns_about_a_wrong_box(tmp_path):
     c.close()
 
 
+def test_ink_game_reflexes_need_a_private_match(tmp_path):
+    c = make_commands(tmp_path, "ink_game")
+    c.start("rlgl", autorun=False)
+    assert not any(r["allowed"] for r in c.rules())
+    with pytest.raises(PermissionError):
+        c.add_rule({"name": "mio", "when": {"tint": ["red", 0.2]}, "do": {"freeze": True}})
+    c.engine.step()
+    assert c.engine.goals[-1].kind == "still"      # senza riflesso non deve correre col rosso
+    c.close()
+
+
 def test_benchmark_statistics(tmp_path):
     assert wilson(0, 0) == (0.0, 1.0)
     low, high = wilson(8, 10)

@@ -16,7 +16,8 @@ PRIMA VOLTA (Windows)
 1. Installa Python 3.10 o superiore da python.org, spuntando "Add python.exe to PATH".
 2. Estrai lo zip, apri il Prompt dei comandi nella cartella e scrivi:
       python -m pip install numpy opencv-python mss mcp pynput
-3. Apri il gioco in finestra, non a schermo intero, e controlla che lo script lo veda:
+3. Apri il gioco in finestra, non a schermo intero. In The Strongest Battlegrounds, Bloody Playground e
+   Hyper Realistic Ragdoll attiva lo Shift Lock. Poi controlla che lo script veda il gioco:
       python doors.py controlla
 4. Collega l'AI. Questo comando stampa il testo da mettere nelle impostazioni MCP dell'AI:
       python doors.py config-mcp
@@ -38,10 +39,13 @@ Nei giochi contro altre persone il combattimento automatico e' spento. Per usarl
 privato con amici che lo sanno e scrivi "server_privato": true in config.json. Nei server pubblici
 sarebbe un vantaggio sleale verso chi gioca, e Roblox puo' punire l'account.
 Tutto il resto (camera, movimento, ricerca, fuga dai mostri) funziona anche senza.
+INK GAME: la pagina ufficiale dice che chi bara viene bannato PER SEMPRE. Per questo in quel gioco tutti
+i riflessi (semaforo, corda, fuga) partono solo con "server_privato": true.
 
 CONFIG.JSON
    assist   2 = obiettivi e riflessi, 1 = solo obiettivi, 0 = l'AI fa tutto a mano
-   camera   "rmb" = tasto destro premuto; "locked" = blocco maiusc o prima persona
+   camera   "rmb" = tasto destro premuto; "locked" = blocco maiusc o prima persona.
+            Di solito non serve toccarla: calibrate prova da solo l'altro modo se il primo non gira
    keys     per cambiare un tasto in un gioco: "keys": {"doors": {"crouch": "ctrl"}}
    I nomi dei giochi e dei tasti sono quelli mostrati da: python doors.py guida
 

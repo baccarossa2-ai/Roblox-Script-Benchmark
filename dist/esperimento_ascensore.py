@@ -117,15 +117,18 @@ def save_calibration(result: dict, mode: str, path: Path):
     data = json.loads(path.read_text("utf-8")) if path.exists() else {}
     path.parent.mkdir(parents=True, exist_ok=True)
     data[mode] = {k: result[k] for k in ("deg_per_count", "latency")}
+    data["mode"] = mode
     path.write_text(json.dumps(data, indent=2), "utf-8")
 
 
-def load_calibration(mode: str, path: Path) -> dict:
+def load_calibration(path: Path) -> dict:
+    """Ultima misura riuscita, con la modalita' di camera che ha funzionato davvero."""
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text("utf-8")).get(mode, {})
-    except json.JSONDecodeError:
+        data = json.loads(path.read_text("utf-8"))
+        return {**data[data["mode"]], "measured_mode": data["mode"]}
+    except (json.JSONDecodeError, KeyError):
         return {}
 
 
@@ -1474,15 +1477,18 @@ class Goto(Track):
     """Raggiunge il bersaglio e, se richiesto, preme un tasto (es. interact)."""
     kind = "goto"
 
-    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, **kw):
+    def __init__(self, target="", stop_size=0.35, interact="", run=True, hold_ms=60, stay=0, **kw):
         kw.setdefault("timeout", 40)
         super().__init__(target=target, **kw)
         self.stop_size, self.interact = float(stop_size), str(interact)
         self.run, self.hold_ms = bool(run), float(hold_ms)
+        self.stay, self.stay_until = float(stay), None   # secondi da restare immobili dopo l'arrivo
         self.last_size, self.side = 0.0, 1
         self.dodges, self.dodge_until = 0, 0.0
 
     def step(self, e, cmd):
+        if self.stay_until:             # nascosto: un solo passo farebbe uscire dal nascondiglio
+            return e.now > self.stay_until
         det = self.aim(e)
         if det:
             self.last_size = det.size
@@ -1492,7 +1498,7 @@ class Goto(Track):
             if self.last_size > self.stop_size * 0.6:  # sparito perche' ci siamo sopra
                 return self.arrive(e)
             e.emit("lost", target=self.target)
-            search_again(e, type(self)(**self.params()), self)
+            self.search(e)
             return True
         if e.stuck:                     # aggira: passi laterali sempre piu' lunghi, due per lato
             e.reset_stuck()
@@ -1510,47 +1516,86 @@ class Goto(Track):
             cmd.run = self.run and self.last_size < self.stop_size * 0.7
         return False
 
+    def search(self, e):
+        search_again(e, type(self)(**self.params()), self)
+
     def params(self):
         return {"target": self.target, "stop_size": self.stop_size, "interact": self.interact,
-                "run": self.run, "hold_ms": self.hold_ms, "timeout": self.timeout}
+                "run": self.run, "hold_ms": self.hold_ms, "stay": self.stay, "timeout": self.timeout}
 
     def arrive(self, e):
         if self.interact:
             e.hands.tap(e.key(self.interact), self.hold_ms)
         e.emit("arrived", target=self.target)
         self.result = "arrived"
+        if self.stay:
+            self.stay_until, self.deadline = e.now + self.stay, None
+            return False
         return True
 
 
 class Collect(Goto):
-    """Raccoglie `count` oggetti uguali uno dopo l'altro."""
+    """Raccoglie `count` oggetti uguali; ogni `every` li porta a `deliver`, se e' stato insegnato."""
     kind = "collect"
 
-    def __init__(self, target="", count=1, done=0, **kw):
+    def __init__(self, target="", count=1, done=0, deliver="", every=4, **kw):
         kw.setdefault("timeout", 0)
+        if kw.pop("stay", 0):
+            raise ValueError("'stay' vale solo per goto")
         super().__init__(target=target, **kw)
+        self.deliver, self.every = str(deliver), max(1, int(every))
+        self.carried, self.failed_searches = 0, 0
         self.count, self.done, self.pause_until = int(count), int(done), 0.0
 
     def params(self):
-        return {**super().params(), "count": self.count, "done": self.done}
+        return {**super().params(), "count": self.count, "done": self.done,
+                "deliver": self.deliver, "every": self.every}
 
     def step(self, e, cmd):
         if e.now < self.pause_until:
             cmd.hold.add("w")       # attraversa l'oggetto: molti si prendono toccandoli
             self.seen = e.now
             return False
+        det = e.vision.find(self.target)
+        if det:
+            self.failed_searches = 0
+        if det and self.last_size > self.stop_size * 0.5 and det.size < self.last_size * 0.5:
+            return self.arrive(e)   # quello vicino e' sparito e ora si vede il prossimo: preso al volo
         return super().step(e, cmd)
 
     def arrive(self, e):
         super().arrive(e)
         self.result = None
         self.done += 1
+        self.carried += 1
         self.last_size, self.pause_until = 0.0, e.now + max(0.35, self.hold_ms / 1000 + 0.2)
-        if self.done >= self.count:
+        finished = self.done >= self.count
+        if finished:
             self.result = "collected"
             e.emit("collected", target=self.target, count=self.done)
+        if self.can_deliver(e) and (finished or self.carried >= self.every):
+            self.go_deliver(e, resume=not finished)
             return True
-        return False
+        return finished
+
+    def can_deliver(self, e):
+        return bool(self.deliver and self.carried and e.vision.knows(self.deliver))
+
+    def go_deliver(self, e, resume):
+        trip = Goto(self.deliver, stop_size=0.2)
+        if resume:
+            e.replace_goal(type(self)(**self.params()))
+            e.push_goal(trip)
+        else:
+            e.replace_goal(trip)
+
+    def search(self, e):
+        """Non se ne vedono altri: cerca un po', poi mette al sicuro quelli che ha gia' in mano."""
+        if self.can_deliver(e) and self.failed_searches:
+            return self.go_deliver(e, resume=True)
+        resumed = type(self)(**self.params())
+        resumed.carried, resumed.failed_searches = self.carried, self.failed_searches + 1
+        search_again(e, resumed, self, patience=8 if self.can_deliver(e) else 0)
 
     def describe(self):
         return {**super().describe(), "done": self.done, "count": self.count}
@@ -1630,10 +1675,12 @@ class Fight(Track):
         self.last_hp = hp
 
 
-def search_again(e, resumed, old):
+def search_again(e, resumed, old, patience=0):
     """Cerca di nuovo il bersaglio perso e poi riprende lo stesso obiettivo, con la stessa scadenza."""
     search = Find(old.target, then="none", timeout=0)
     resumed.deadline = search.deadline = old.deadline
+    if patience:
+        search.deadline = min(e.now + patience, old.deadline or math.inf)
     e.replace_goal(resumed)
     e.push_goal(search)
 
@@ -1742,8 +1789,7 @@ class Engine:
         self.b, self.profile, self.vision, self.cfg = backend, profile, vision, cfg
         self.hands = Hands(backend)
         camera_cfg = dict(cfg["camera"])
-        if profile.camera_mode:
-            camera_cfg["mode"] = profile.camera_mode
+        camera_cfg["mode"] = camera_cfg.get("measured_mode") or profile.camera_mode or camera_cfg["mode"]
         self.camera = Camera(backend, camera_cfg)
         self.camera.button_ready = lambda: self.hands.held_for("m2") > 0.045
         self.assist = int(cfg.get("assist", 2))
@@ -1787,14 +1833,23 @@ class Engine:
             self.emit("phase", name=name)
             if phase.goal and self.assist >= 1:
                 goal = make_goal(phase.goal)
-                target = getattr(goal, "target", "")
-                if not self.allowed(goal):
-                    pass
-                elif not target or self.vision.knows(target):
+                if self.allowed(goal) and self._ready(goal):
                     self.goals = [goal]
-                else:
+                elif self.allowed(goal):
                     self._waiting = goal
-                    self.emit("waiting_target", target=target, goal=goal.kind)
+                    if phase.needs:
+                        self.goals = [Still()]
+                        self.emit("waiting_reflex", rule=phase.needs, goal=goal.kind)
+                    else:
+                        self.emit("waiting_target", target=goal.target, goal=goal.kind)
+
+    def _ready(self, goal) -> bool:
+        """L'obiettivo della fase puo' partire: bersaglio insegnato e riflesso salvavita attivo."""
+        target, needs = getattr(goal, "target", ""), self.profile.phases[self.phase].needs
+        if target and not self.vision.knows(target):
+            return False
+        return not needs or (self.assist >= 2 and any(
+            r.name == needs and self.allowed(r) and not r.missing(self) for r in self.rules))
 
     def set_goal(self, spec: dict):
         goal = make_goal(spec)
@@ -1811,7 +1866,10 @@ class Engine:
 
     def allowed(self, item) -> bool:
         """Gli automatismi contro altre persone valgono solo in partite private concordate."""
-        return self.private or not getattr(item, "versus", False)
+        if self.private:
+            return True
+        return not (getattr(item, "versus", False)
+                    or (self.profile.private_reflexes and isinstance(item, Rule)))
 
     def push_goal(self, goal):
         self.goals.append(goal)
@@ -1981,8 +2039,8 @@ class Engine:
                 self.camera.track(det, gain=0.9)
 
     def _run_goal(self, cmd):
-        if self._waiting and self.vision.knows(self._waiting.target):
-            self.emit("goal_start", kind=self._waiting.kind, target=self._waiting.target)
+        if self._waiting and self._ready(self._waiting):
+            self.emit("goal_start", kind=self._waiting.kind)
             self.goals, self._waiting = [self._waiting, *self.goals[1:]], None
         if not self.goals:
             if self.assist >= 1 and self.cfg.get("sempre_in_movimento", True):
@@ -2066,7 +2124,7 @@ class Engine:
         }
 
 
-VERSUS_HELP = ("combattimento automatico disattivato: funziona solo in partite private con persone che lo sanno. "
+VERSUS_HELP = ("automatismo disattivato: funziona solo in partite private con persone che lo sanno. "
                "Il proprietario del computer puo' mettere \"server_privato\": true in config.json")
 
 
@@ -2184,8 +2242,7 @@ class Commands:
                 self.openvocab = OpenVocab(self.cfg["openvocab"]["model"], self.cfg["openvocab"]["confidence"])
             store = TargetStore(self.folder / "bersagli")
             vision = Vision(store, self.cfg["work_width"], self.profile.self_box, self.openvocab)
-            mode = self.profile.camera_mode or self.cfg["camera"]["mode"]
-            saved = load_calibration(mode, self.folder / "calibrazione.json")
+            saved = load_calibration(self.folder / "calibrazione.json")
             cfg = {**self.cfg, "camera": {**self.cfg["camera"], **saved}}
             self.engine = Engine(self.backend, self.profile, vision, cfg)
             self.last_event, self._shot = 0, None
@@ -2393,7 +2450,20 @@ class Commands:
         self.backend.activate()
         self.backend.sleep(0.2)
         try:
-            result = e.camera.calibrate(self.backend.grab, e.hands)
+            planned = e.camera.mode
+            try:
+                result = e.camera.calibrate(self.backend.grab, e.hands)
+            except RuntimeError:           # Shift Lock spento, o gioco in prima persona: prova l'altro modo
+                e.camera.mode = "rmb" if planned == "locked" else "locked"
+                try:
+                    result = e.camera.calibrate(self.backend.grab, e.hands)
+                except RuntimeError:
+                    e.camera.mode = planned
+                    raise
+                if planned == "locked":
+                    result["note"] = ("la camera gira solo con il tasto destro: Shift Lock e' spento. Funziona, "
+                                      "ma nei combattimenti conviene attivarlo e ripetere calibrate")
+            result["mode"] = e.camera.mode
             save_calibration(result, e.camera.mode, self.folder / "calibrazione.json")
         finally:
             e.hands.release_all()
@@ -2630,6 +2700,7 @@ class Phase:
     goal: dict | None = None          # obiettivo automatico all'inizio della fase
     rules: list = field(default_factory=list)
     learn: dict = field(default_factory=dict)   # nome -> cosa inquadrare per impararlo
+    needs: str = ""                   # riflesso senza il quale l'obiettivo automatico sarebbe un suicidio
 
 
 @dataclass
@@ -2645,6 +2716,7 @@ class Profile:
     learn: dict = field(default_factory=dict)
     camera_mode: str | None = None    # 'rmb' (tasto destro) o 'locked' (blocco maiusc / prima persona)
     run_style: str | None = "hold"    # 'hold' tiene il tasto run, 'double_w' doppio tocco di W
+    private_reflexes: bool = False    # riflessi solo in partita privata (gioco che lo vieta apertamente)
     self_box: tuple | None = None     # zona del proprio personaggio in terza persona
     url: str = ""
     sources: list = field(default_factory=list)
@@ -2709,8 +2781,8 @@ A OGNI PIANO
                          learn={"elevator": "la porta dell'ascensore"}),
     },
     sources=["pagina Roblox del gioco (descrizione)"],
-    unverified=["tutti i tasti: sono quelli standard di Roblox", "elenco dei piani: nessuna fonte trovata",
-                "il link di condivisione non e' stato aperto da qui"],
+    unverified=["tutti i tasti: sono quelli standard di Roblox",
+                "elenco dei piani: nessuna fonte trovata; il gioco e' in pre-alpha e ne aggiunge di nuovi"],
 )
 
 
